@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import WaveformEditor from "./WaveformEditor";
 import DrivePanel from "./DrivePanel";
+import SpeakerAnalyzer from "./SpeakerAnalyzer";
 import { audioFileName, canShareAudio, prefetchAudio, shareAudio } from "@/lib/share";
 import { hasCreds, loadCreds, uploadToDrive, type DriveUploadKind } from "@/lib/driveClient";
 import type { ClipDTO, TrackDTO } from "@/lib/dto";
@@ -820,6 +821,8 @@ export default function Studio({ initialTracks }: { initialTracks: TrackDTO[] })
                 {activeTrack ? "Waiting for the conversion to finish…" : "Convert a link to get started."}
               </div>
             )}
+
+            {activeTrack?.audioUrl && <SpeakerAnalyzer trackId={activeTrack.id} onClipsCreated={() => void loadClips(activeTrack.id)} />}
 
             {activeTrack?.audioUrl && (
               <div className="mt-4 space-y-4 border-t border-slate-800 pt-4">
