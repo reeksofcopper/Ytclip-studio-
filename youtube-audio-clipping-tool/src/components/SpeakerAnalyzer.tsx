@@ -44,9 +44,19 @@ export default function SpeakerAnalyzer({ trackId, onClipsCreated }: { trackId: 
     const segment = result?.segments.find((item) => item.speaker === speaker);
     const audio = audioRef.current;
     if (!segment || !audio) return;
-    audio.currentTime = Math.max(0, segment.start);
-    void audio.play().catch(() => setMessage("Audio preview could not start."));
-    window.setTimeout(() => audio.pause(), Math.min(8000, Math.max(1500, (segment.end - segment.start) * 1000)));
+    const playSample = () => {
+      audio.currentTime = Math.max(0, segment.start);
+      void audio.play().catch(() => setMessage("Audio preview could not start."));
+      const stopAt = Math.min(segment.end, segment.start + 8);
+      const timer = window.setInterval(() => {
+        if (!audio || audio.paused || audio.currentTime >= stopAt) {
+          audio.pause();
+          window.clearInterval(timer);
+        }
+      }, 100);
+    };
+    if (audio.readyState >= 1) playSample();
+    else audio.addEventListener("loadedmetadata", playSample, { once: true });
   }
 
   async function createLocalClips() {
