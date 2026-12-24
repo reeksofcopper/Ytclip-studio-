@@ -87,7 +87,7 @@ export default function DrivePanel({
 
   useEffect(() => {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = sessionStorage.getItem(STORAGE_KEY);
       if (raw) setCreds({ ...EMPTY_CREDS, ...(JSON.parse(raw) as Partial<Creds>) });
     } catch {
       /* ignore corrupt storage */
@@ -97,7 +97,7 @@ export default function DrivePanel({
   const persist = (next: Creds) => {
     setCreds(next);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     } catch {
       /* private mode */
     }
@@ -262,7 +262,7 @@ export default function DrivePanel({
       {open && (
         <div className="mt-3 space-y-3 rounded-lg bg-slate-950/60 p-3 ring-1 ring-slate-800">
           <p className="text-[11px] leading-relaxed text-slate-400">
-            Nothing is stored on the server — these keys live in this browser and are sent only for
+            Nothing is stored on the server — these credentials stay in this browser tab's session and are sent only for
             the request that uploads your file.
           </p>
 
