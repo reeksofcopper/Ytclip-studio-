@@ -196,17 +196,17 @@ export default function WaveformEditor({
     const half = (waveBottom - waveTop) / 2;
 
     // background
-    ctx.fillStyle = "#0b1120";
+    ctx.fillStyle = "#0b1322";
     ctx.fillRect(0, 0, w, h);
 
     // ---- selection band ----
     const sx = timeToX(selectionStart);
     const ex = timeToX(selectionEnd);
-    ctx.fillStyle = "rgba(16,185,129,0.10)";
+    ctx.fillStyle = "rgba(255,173,85,0.13)";
     ctx.fillRect(sx, waveTop, Math.max(0, ex - sx), waveBottom - waveTop);
 
     // ---- ruler ----
-    ctx.fillStyle = "#111c33";
+    ctx.fillStyle = "#17243a";
     ctx.fillRect(0, 0, w, RULER_H - 2);
     ctx.strokeStyle = "rgba(148,163,184,0.25)";
     ctx.lineWidth = 1;
@@ -301,7 +301,7 @@ export default function WaveformEditor({
         const inSelection = x >= sx && x <= ex;
         const top = mid - Math.max(hi[b], 0.002) * half;
         const bottom = mid - Math.min(lo[b], -0.002) * half;
-        ctx.fillStyle = inSelection ? "rgba(52,211,153,0.95)" : "rgba(100,116,139,0.75)";
+        ctx.fillStyle = inSelection ? "#ffad55" : "#526984";
         ctx.fillRect(x, Math.max(waveTop, top), 1, Math.max(1, Math.min(waveBottom, bottom) - Math.max(waveTop, top)));
       }
     } else {
@@ -328,20 +328,20 @@ export default function WaveformEditor({
       [ex, false],
     ] as const) {
       if (x < -20 || x > w + 20) continue;
-      ctx.strokeStyle = "rgba(52,211,153,0.95)";
+      ctx.strokeStyle = "#8bff78";
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(Math.round(x) + 0.5, waveTop);
       ctx.lineTo(Math.round(x) + 0.5, waveBottom);
       ctx.stroke();
-      ctx.fillStyle = "rgba(52,211,153,0.95)";
+      ctx.fillStyle = "#8bff78";
       ctx.fillRect(Math.round(x) - 4, waveTop, 8, 12);
-      ctx.fillStyle = "#04140f";
+      ctx.fillStyle = "#0b1322";
       ctx.fillRect(Math.round(x) - 1, waveTop + 3, 2, 6);
       // in/out chevron on the handle
       const cx = Math.round(x);
       const dir = isStart ? -1 : 1;
-      ctx.strokeStyle = "#04140f";
+      ctx.strokeStyle = "#0b1322";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(cx + dir * 2, waveTop + 5);
