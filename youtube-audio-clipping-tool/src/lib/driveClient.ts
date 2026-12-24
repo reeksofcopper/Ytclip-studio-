@@ -1,9 +1,9 @@
 /**
  * Client-side Google Drive helper.
  *
- * Credentials live in this browser only (never on the server) and are attached
- * to the single request that performs the upload. Once stored, every upload is
- * one tap — no dialogs, no setup.
+ * Credentials are kept in sessionStorage for this browser tab only and are
+ * attached to the single request that performs the upload. This is a temporary
+ * compatibility flow, not a substitute for a server-side OAuth authorization flow.
  */
 
 const STORAGE_KEY = "ytclip.drive.v1";
@@ -27,7 +27,7 @@ export const EMPTY_CREDS: DriveCreds = {
 export function loadCreds(): DriveCreds {
   if (typeof window === "undefined") return EMPTY_CREDS;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = sessionStorage.getItem(STORAGE_KEY);
     if (!raw) return EMPTY_CREDS;
     return { ...EMPTY_CREDS, ...(JSON.parse(raw) as Partial<DriveCreds>) };
   } catch {
@@ -37,7 +37,7 @@ export function loadCreds(): DriveCreds {
 
 export function saveCreds(creds: DriveCreds): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(creds));
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(creds));
   } catch {
     /* private mode */
   }
