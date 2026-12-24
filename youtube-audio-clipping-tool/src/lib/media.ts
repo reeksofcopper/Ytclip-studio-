@@ -186,35 +186,52 @@ export function buildFilterChain(opts: {
   return chain;
 }
 
-/** Cut a precise mp3 slice with ffmpeg (re-encoded for frame accuracy). */
+/** Cut using decoded source-sample indices, not input-side timestamp seeking.
+ * This avoids fast-seek/keyframe and millisecond-rounding offsets. The final MP3
+ * is necessarily re-encoded, but its decoded content starts/ends at these samples.
+ */
 export async function cutClip(opts: ClipOptions): Promise<RunResult> {
   const { bin } = await import("./bin");
-  const duration = Math.max(0.05, opts.endSec - opts.startSec);
-  const fadeIn = opts.fadeInSec ?? 0;
-  const fadeOut = opts.fadeOutSec ?? 0;
-  const gainDb = opts.gainDb ?? 0;
-  const filters = buildFilterChain({
-    durationSec: duration,
-    fadeInSec: fadeIn,
-    fadeOutSec: fadeOut,
-    gainDb,
-    normalize: opts.normalize ?? false,
-  });
+  const source = await probe(opts.file);
+  if (!source || source.sampleRate <= 0) {
+    return {
+      ok: false,
+      code: -1,
+      stdout: "",
+      stderr: "Could not determine the source audio sample rate; refusing an imprecise cut.",
+    };
+  }
 
+  const startSample = Math.max(0, Math.round(opts.startSec * source.sampleRate));
+  const endSample = Math.max(startSample + 1, Math.round(opts.endSec * source.sampleRate));
+  const sampleCount = endSample - startSample;
+  const duration = sampleCount / source.sampleRate;
+  const filters = [
+    `atrim=start_sample=${startSample}:end_sample=${endSample}`,
+    "asetpts=PTS-STARTPTS",
+    ...buildFilterChain({
+      durationSec: duration,
+      fadeInSec: opts.fadeInSec ?? 0,
+      fadeOutSec: opts.fadeOutSec ?? 0,
+      gainDb: opts.gainDb ?? 0,
+      normalize: opts.normalize ?? false,
+    }),
+  ];
+
+  const channels = source.channels === 1 ? 1 : 2;
   const args = [
     "-y",
     "-v",
     "error",
-    "-ss",
-    duration > 0 ? Math.max(0, opts.startSec).toFixed(3) : "0",
-    "-t",
-    duration.toFixed(3),
     "-i",
     opts.file,
+    "-map",
+    "0:a:0",
     "-vn",
-  ];
-  if (filters.length > 0) args.push("-af", filters.join(","));
-  args.push(
+    "-sn",
+    "-dn",
+    "-af",
+    filters.join(","),
     "-map_metadata",
     "-1",
     "-codec:a",
@@ -222,14 +239,16 @@ export async function cutClip(opts: ClipOptions): Promise<RunResult> {
     "-b:a",
     `${opts.bitrateKbps ?? 192}k`,
     "-ar",
-    "44100",
+    String(source.sampleRate),
     "-ac",
-    "2",
+    String(channels),
+    "-write_xing",
+    "1",
     "-write_id3v1",
     "1",
     "-id3v2_version",
     "3",
-  );
+  ];
   if (opts.title) args.push("-metadata", `title=${opts.title}`);
   if (opts.artist) args.push("-metadata", `artist=${opts.artist}`);
   if (opts.comment) args.push("-metadata", `comment=${opts.comment}`);
