@@ -28,3 +28,9 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .huggingface/
+
+# Vendored media binaries (installed via npm scripts)
+vendor/bin/
+
+# TypeScript incremental build info
+tsconfig.tsbuildinfo

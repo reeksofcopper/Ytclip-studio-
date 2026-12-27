@@ -1,3 +1,6 @@
 # Optional local AI dependency for LocalVoice speaker diarization
 # Install with: python -m pip install -r requirements-ai.txt
 pyannote.audio>=4.0,<5.0
+
+# Optional: transcription stage (ENABLE_TRANSCRIPTION=1)
+# faster-whisper>=1.0

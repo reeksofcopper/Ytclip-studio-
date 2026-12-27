@@ -20,8 +20,11 @@ export async function POST(_request: Request, ctx: Ctx) {
   }
   const rows = await db.select().from(tracks).where(eq(tracks.id, id)).limit(1);
   const track = rows[0];
-  if (!track || track.status !== "ready") {
-    return Response.json({ error: "The track is not ready for analysis." }, { status: 409 });
+  const audioReady =
+    track &&
+    ["ready", "completed", "transcribing", "diarizing", "clipping", "uploading"].includes(track.status);
+  if (!track || !audioReady) {
+    return Response.json({ error: "The track is not ready for analysis yet." }, { status: 409 });
   }
   const audioPath = trackFile(id);
   if (!fs.existsSync(audioPath)) {

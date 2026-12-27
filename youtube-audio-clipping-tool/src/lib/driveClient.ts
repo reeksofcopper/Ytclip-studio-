@@ -1,118 +1,135 @@
 /**
- * Client-side Google Drive helper.
- *
- * Credentials are kept in sessionStorage for this browser tab only and are
- * attached to the single request that performs the upload. This is a temporary
- * compatibility flow, not a substitute for a server-side OAuth authorization flow.
+ * Browser-side helpers for the server-side Google Drive connection.
+ * No Google credentials ever pass through the browser in this flow — the
+ * server holds the OAuth refresh token. These helpers just call our API.
  */
 
-const STORAGE_KEY = "ytclip.drive.v1";
-
-export type DriveCreds = {
-  accessToken: string;
-  clientId: string;
-  clientSecret: string;
-  refreshToken: string;
-  folderId: string;
+export type DriveStatus = {
+  ok: boolean;
+  configured: boolean;
+  connected: boolean;
+  email: string | null;
+  displayName: string | null;
+  rootFolderName: string;
+  destinationFolderId: string | null;
+  destinationFolderName: string | null;
 };
 
-export const EMPTY_CREDS: DriveCreds = {
-  accessToken: "",
-  clientId: "",
-  clientSecret: "",
-  refreshToken: "",
-  folderId: "",
-};
-
-export function loadCreds(): DriveCreds {
-  if (typeof window === "undefined") return EMPTY_CREDS;
-  try {
-    const raw = sessionStorage.getItem(STORAGE_KEY);
-    if (!raw) return EMPTY_CREDS;
-    return { ...EMPTY_CREDS, ...(JSON.parse(raw) as Partial<DriveCreds>) };
-  } catch {
-    return EMPTY_CREDS;
-  }
+export async function fetchDriveStatus(): Promise<DriveStatus> {
+  const res = await fetch("/api/drive/status", { cache: "no-store" });
+  if (!res.ok) throw new Error("Could not read the Drive connection status.");
+  return (await res.json()) as DriveStatus;
 }
 
-export function saveCreds(creds: DriveCreds): void {
-  try {
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(creds));
-  } catch {
-    /* private mode */
-  }
-}
-
-/** Enough credentials to attempt an upload? */
-export function hasCreds(creds: DriveCreds): boolean {
-  const t = creds.accessToken.trim();
-  if (t) return true;
-  return Boolean(
-    creds.clientId.trim() && creds.clientSecret.trim() && creds.refreshToken.trim(),
-  );
-}
-
-export function credentialBody(creds: DriveCreds) {
-  return {
-    accessToken: creds.accessToken.trim() || undefined,
-    clientId: creds.clientId.trim() || undefined,
-    clientSecret: creds.clientSecret.trim() || undefined,
-    refreshToken: creds.refreshToken.trim() || undefined,
-    folderId: creds.folderId.trim() || undefined,
-  };
-}
-
-export type DriveUploadKind = "clip" | "track" | "bundle";
-
-export type DriveUploadResult = {
+export type DriveItemResult = {
+  kind: string;
   name: string;
-  webViewLink: string;
+  status: "uploaded" | "skipped" | "failed";
   bytes: number;
+  webViewLink?: string;
+  error?: string;
 };
 
-/** POST the payload kind to the server, which pushes it to Google Drive. */
-export async function uploadToDrive(
-  creds: DriveCreds,
-  kind: DriveUploadKind,
-  id: number,
-  extra: { includeSource?: boolean } = {},
-): Promise<DriveUploadResult> {
+export type DriveUploadResponse = {
+  ok: boolean;
+  folderId?: string | null;
+  items: DriveItemResult[];
+  uploaded?: number;
+  skipped?: number;
+  failed?: number;
+  error?: string;
+};
+
+/** Upload the full package for a track (audio + clips + metadata + transcript). */
+export async function uploadTrackPackage(id: number): Promise<DriveUploadResponse> {
   const res = await fetch("/api/drive/upload", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ ...credentialBody(creds), kind, id, ...extra }),
+    body: JSON.stringify({ kind: "package", id }),
   });
-  const data = (await res.json().catch(() => null)) as {
-    ok?: boolean;
-    error?: string;
-    file?: { name: string; webViewLink: string };
-    bytes?: number;
-  } | null;
-
-  if (!res.ok || !data?.ok || !data.file) {
-    throw new Error(data?.error ?? "The upload to Google Drive failed.");
-  }
-  return {
-    name: data.file.name,
-    webViewLink: data.file.webViewLink,
-    bytes: data.bytes ?? 0,
-  };
+  const data = (await res.json().catch(() => null)) as DriveUploadResponse | null;
+  if (!data) throw new Error("The server returned an unreadable response.");
+  if (!res.ok && !data.items) throw new Error(data.error ?? "The upload to Google Drive failed.");
+  return data;
 }
 
-/** Validate credentials against Google before wiring them into the UI. */
-export async function verifyCreds(creds: DriveCreds): Promise<{ account: string }> {
-  const res = await fetch("/api/drive/token", {
+/** Upload one clip. */
+export async function uploadClip(id: number): Promise<DriveUploadResponse> {
+  const res = await fetch("/api/drive/upload", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(credentialBody(creds)),
+    body: JSON.stringify({ kind: "clip", id }),
   });
-  const data = (await res.json().catch(() => null)) as {
-    ok?: boolean;
-    account?: string;
-    error?: string;
-  } | null;
-  if (!res.ok || !data?.ok) {
-    throw new Error(data?.error ?? "Google rejected those credentials.");
+  const data = (await res.json().catch(() => null)) as DriveUploadResponse | null;
+  if (!data) throw new Error("The server returned an unreadable response.");
+  if (!res.ok && !data.items) throw new Error(data.error ?? "The upload to Google Drive failed.");
+  return data;
+}
+
+/** Upload a ZIP bundle of the track's clips. */
+export async function uploadBundle(id: number, includeSource = false): Promise<DriveUploadResponse> {
+  const res = await fetch("/api/drive/upload", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "bundle", id, includeSource }),
+  });
+  const data = (await res.json().catch(() => null)) as DriveUploadResponse | null;
+  if (!data) throw new Error("The server returned an unreadable response.");
+  if (!res.ok && !data.items) throw new Error(data.error ?? "The upload to Google Drive failed.");
+  return data;
+}
+
+/** Re-attempt every asset that has no successful upload record yet. */
+export async function retryFailedUploads(trackId: number): Promise<DriveUploadResponse> {
+  const res = await fetch("/api/drive/uploads/retry", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ trackId }),
+  });
+  const data = (await res.json().catch(() => null)) as DriveUploadResponse | null;
+  if (!data) throw new Error("The server returned an unreadable response.");
+  if (!res.ok && !data.items) throw new Error(data.error ?? "The retry failed.");
+  return data;
+}
+
+export type DriveUploadRecord = {
+  id: number;
+  trackId: number | null;
+  clipId: number | null;
+  kind: string;
+  name: string;
+  status: string;
+  webViewLink: string | null;
+  bytes: number;
+  error: string | null;
+  createdAt: string;
+};
+
+export async function listUploadRecords(trackId?: number): Promise<DriveUploadRecord[]> {
+  const query = trackId ? `?trackId=${trackId}` : "";
+  const res = await fetch(`/api/drive/uploads${query}`, { cache: "no-store" });
+  if (!res.ok) return [];
+  const data = (await res.json()) as { uploads: DriveUploadRecord[] };
+  return data.uploads ?? [];
+}
+
+export async function saveDriveSettings(settings: {
+  rootFolderName?: string;
+  destinationFolderId?: string | null;
+  destinationFolderName?: string | null;
+}): Promise<void> {
+  const res = await fetch("/api/drive/settings", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(settings),
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(data?.error ?? "Could not save the Drive settings.");
   }
-  return { account: data.account ?? "Google account connected" };
+}
+
+export async function disconnectDrive(): Promise<void> {
+  const res = await fetch("/api/drive/disconnect", { method: "POST" });
+  if (!res.ok) throw new Error("Could not disconnect Google Drive.");
 }

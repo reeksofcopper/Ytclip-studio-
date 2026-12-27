@@ -1,0 +1,10 @@
+node_modules/
+.gradle/
+local.properties
+*.iml
+build/
+android/.gradle/
+android/app/build/
+android/capacitor-cordova-android-plugins/build/
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json

@@ -35,14 +35,15 @@ export async function GET() {
 
 export async function POST(request: Request) {
   ensureDirs();
-  let body: { url?: unknown };
+  let body: { url?: unknown; auto?: unknown };
   try {
-    body = (await request.json()) as { url?: unknown };
+    body = (await request.json()) as { url?: unknown; auto?: unknown };
   } catch {
     return Response.json({ error: "Invalid request body." }, { status: 400 });
   }
 
   const rawUrl = typeof body.url === "string" ? body.url : "";
+  const auto = body.auto === true;
   if (!rawUrl.trim()) {
     return Response.json({ error: "Paste a YouTube link first." }, { status: 400 });
   }
@@ -52,7 +53,8 @@ export async function POST(request: Request) {
     return Response.json({ error: source.reason }, { status: 400 });
   }
 
-  // Reuse an already-converted download for the same video.
+  // Reuse an already-converted (or in-flight) download for the same video.
+  // This stops duplicate processing when Android delivers the same share intent twice.
   if (source.kind === "youtube" && source.videoId) {
     const existing = await db
       .select()
@@ -61,8 +63,23 @@ export async function POST(request: Request) {
       .orderBy(desc(tracks.createdAt))
       .limit(1);
     const match = existing[0];
-    if (match && match.status === "ready" && fs.existsSync(trackFile(match.id))) {
-      return Response.json({ track: toTrackDTO(match, undefined, 0), reused: true });
+    if (match) {
+      if (
+        ["queued", "fetching", "downloading", "converting", "transcribing", "diarizing", "clipping", "uploading"].includes(
+          match.status,
+        )
+      ) {
+        return Response.json(
+          { track: toTrackDTO(match, getJob(match.id), 0), reused: true, inFlight: true },
+          { status: 200 },
+        );
+      }
+      if (
+        (match.status === "ready" || match.status === "completed") &&
+        fs.existsSync(trackFile(match.id))
+      ) {
+        return Response.json({ track: toTrackDTO(match, undefined, 0), reused: true });
+      }
     }
   }
 
@@ -79,7 +96,7 @@ export async function POST(request: Request) {
     })
     .returning();
 
-  startTrackJob(created.id, source);
+  startTrackJob(created.id, source, { auto });
 
   return Response.json({ track: toTrackDTO(created, getJob(created.id), 0), reused: false }, { status: 201 });
 }

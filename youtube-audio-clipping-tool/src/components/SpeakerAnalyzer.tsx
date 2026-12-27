@@ -105,7 +105,7 @@ export default function SpeakerAnalyzer({ trackId, onClipsCreated }: { trackId: 
           })}
         </div>
         {hosts.length > 0 && <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-3"><p className="text-xs text-slate-400">{localRanges.length} local-speaker clip suggestion(s); {hosts.join(", ")} will be excluded.</p><button type="button" onClick={() => void createLocalClips()} disabled={creating || localRanges.length === 0} className="pixel-button bg-orange-300 px-4 py-2 text-xs font-bold text-slate-950 disabled:opacity-50">{creating ? "Creating clips…" : "Create " + localRanges.length + " local clips"}</button></div>}
-        <p className="mt-3 text-[10px] leading-relaxed text-slate-500">Host selection is a human-confirmed label for this video. Diarization identifies voice turns; it does not know a person's job or role. Review clips before using them.</p>
+        <p className="mt-3 text-[10px] leading-relaxed text-slate-500">Host selection is a human-confirmed label for this video. Diarization identifies voice turns; it does not know a person&apos;s job or role. Review clips before using them.</p>
       </>}
     </section>
   );

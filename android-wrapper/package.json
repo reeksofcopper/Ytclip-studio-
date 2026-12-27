@@ -1,0 +1,19 @@
+{
+  "name": "yt-clipper-android",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Android wrapper for YT Clipper \u2014 registers the app in Android's share sheet (ACTION_SEND) and as a viewer for YouTube links.",
+  "scripts": {
+    "sync": "cap sync android",
+    "open": "cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.7.2",
+    "@capacitor/core": "^8.7.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.7.2",
+    "typescript": "^7.1.2"
+  },
+  "type": "module"
+}

@@ -45,6 +45,7 @@ export function run(
       }
     };
 
+    let finished = false;
     let timer: NodeJS.Timeout | undefined;
     if (timeout > 0) {
       timer = setTimeout(() => {
@@ -68,6 +69,8 @@ export function run(
     });
 
     const finish = (code: number) => {
+      if (finished) return; // "error" and "close" can both fire — resolve once
+      finished = true;
       if (timer) clearTimeout(timer);
       // flush the leftover buffers
       for (const [isErr, rest] of [
@@ -85,8 +88,6 @@ export function run(
 
     child.on("error", (err) => {
       stderr += `\n${String(err)}`;
-      // @ts-expect-error assign for the resolve path below
-      child.exitCode = -1;
       finish(-1);
     });
     child.on("close", (code) => finish(code ?? -1));

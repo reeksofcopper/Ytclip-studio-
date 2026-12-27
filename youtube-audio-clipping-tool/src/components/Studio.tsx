@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import WaveformEditor from "./WaveformEditor";
 import DrivePanel from "./DrivePanel";
 import SpeakerAnalyzer from "./SpeakerAnalyzer";
 import { audioFileName, canShareAudio, prefetchAudio, shareAudio } from "@/lib/share";
-import { hasCreds, loadCreds, uploadToDrive, type DriveUploadKind } from "@/lib/driveClient";
+import { fetchDriveStatus, uploadClip, uploadTrackPackage } from "@/lib/driveClient";
+import { useSearchParams } from "next/navigation";
 import type { ClipDTO, TrackDTO } from "@/lib/dto";
 import {
   formatBytes,
@@ -22,6 +23,74 @@ type ToolInfo = {
 };
 
 const DEMO_URL = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
+
+const PIPELINE_STEPS = [
+  { key: "link", label: "Link received", statuses: ["queued", "fetching"] },
+  { key: "downloading", label: "Downloading", statuses: ["downloading"] },
+  { key: "extracting", label: "Extracting audio", statuses: ["converting"] },
+  { key: "transcribing", label: "Transcribing", statuses: ["transcribing"] },
+  { key: "diarizing", label: "Detecting speakers", statuses: ["diarizing"] },
+  { key: "clipping", label: "Generating clips", statuses: ["clipping"] },
+  { key: "uploading", label: "Uploading to Drive", statuses: ["uploading"] },
+  { key: "completed", label: "Completed", statuses: ["completed"] },
+] as const;
+
+function stepRank(status: string): number {
+  const index = PIPELINE_STEPS.findIndex((step) => (step.statuses as readonly string[]).includes(status));
+  if (index >= 0) return index;
+  if (status === "failed") return -2;
+  if (status === "ready") return 2; // manual pipeline: audio extracted, later stages skipped/optional
+  return 0;
+}
+
+function PipelineSteps({ status, stageLabel }: { status: string; stageLabel: string }) {
+  const rank = stepRank(status);
+  const failed = status === "failed";
+  const done = status === "completed" || status === "ready";
+  return (
+    <ol className="flex flex-wrap items-center gap-1.5 text-[10px]" aria-label={stageLabel}>
+      {PIPELINE_STEPS.map((step, index) => {
+        const state = failed
+          ? index === 0
+            ? "failed"
+            : "pending"
+          : done
+            ? "done"
+            : index < rank
+              ? "done"
+              : index === rank
+                ? "current"
+                : "pending";
+        const cls =
+          state === "done"
+            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+            : state === "current"
+              ? "border-amber-400/40 bg-amber-400/15 text-amber-300"
+              : state === "failed"
+                ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
+                : "border-slate-800 bg-slate-900 text-slate-600";
+        return (
+          <li key={step.key} className={`rounded-full border px-2 py-0.5 font-medium ${cls}`}>
+            <span className="mr-1">{state === "done" ? "✓" : index + 1}</span>
+            {step.label}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+/** Reads ?track=<id> (set by the share redirect) and selects that track once. */
+function ShareTrackParam({ onSelect }: { onSelect: (id: number) => void }) {
+  const params = useSearchParams();
+  useEffect(() => {
+    const raw = params.get("track");
+    const id = raw ? Number(raw) : NaN;
+    if (Number.isInteger(id) && id > 0) onSelect(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params]);
+  return null;
+}
 
 function TimeField({
   label,
@@ -158,9 +227,6 @@ export default function Studio({ initialTracks }: { initialTracks: TrackDTO[] })
   const [driveOpen, setDriveOpen] = useState(false);
   const [driveReady, setDriveReady] = useState(false);
   const [driveBusy, setDriveBusy] = useState<string | null>(null);
-  const [pendingDrive, setPendingDrive] = useState<{ key: string; kind: DriveUploadKind; id: number } | null>(
-    null,
-  );
   const [shareCapable, setShareCapable] = useState(false);
   const [nowPlayingClip, setNowPlayingClip] = useState<number | null>(null);
 
@@ -183,17 +249,45 @@ export default function Studio({ initialTracks }: { initialTracks: TrackDTO[] })
     }
   }, []);
 
-  useEffect(() => {
-    void (async () => setShareCapable(await canShareAudio()))();
-    setDriveReady(hasCreds(loadCreds()));
+  const refreshDriveStatus = useCallback(async () => {
+    try {
+      const status = await fetchDriveStatus();
+      setDriveReady(status.connected);
+    } catch {
+      setDriveReady(false);
+    }
   }, []);
 
   useEffect(() => {
-    void refreshTracks();
-    void fetch("/api/tools")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => d && setTools(d as ToolInfo))
-      .catch(() => undefined);
+    const timer = window.setTimeout(() => {
+      void (async () => setShareCapable(await canShareAudio()))();
+      void refreshDriveStatus();
+      // surface the result of the OAuth round-trip
+      if (typeof window !== "undefined") {
+        const params = new URLSearchParams(window.location.search);
+        const drive = params.get("drive");
+        if (drive === "connected") setNotice("Google Drive connected — uploads go straight to your Drive.");
+        else if (drive === "error") setError(params.get("reason") ?? "Google Drive could not be connected.");
+        if (drive) {
+          params.delete("drive");
+          params.delete("reason");
+          const rest = params.toString();
+          window.history.replaceState(null, "", window.location.pathname + (rest ? `?${rest}` : ""));
+        }
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [refreshDriveStatus]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void refreshTracks();
+      void fetch("/api/tools")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => d && setTools(d as ToolInfo))
+        .catch(() => undefined);
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [refreshTracks]);
 
   const busy = tracks.some((t) => t.busy);
@@ -216,9 +310,10 @@ export default function Studio({ initialTracks }: { initialTracks: TrackDTO[] })
 
   useEffect(() => {
     if (!activeTrackId) return;
-    void loadClips(activeTrackId);
+    const timer = window.setTimeout(() => void loadClips(activeTrackId), 0);
     clipAudioRef.current?.pause();
     setNowPlayingClip(null);
+    return () => window.clearTimeout(timer);
   }, [activeTrackId, loadClips]);
 
   // reset the selection when a new track becomes ready
@@ -374,7 +469,7 @@ export default function Studio({ initialTracks }: { initialTracks: TrackDTO[] })
       const res = await fetch("/api/tracks", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ url }),
+        body: JSON.stringify({ url, auto: true }),
       });
       const data = (await res.json()) as { track?: TrackDTO; reused?: boolean; error?: string };
       if (!res.ok || !data.track) {
@@ -473,19 +568,31 @@ export default function Studio({ initialTracks }: { initialTracks: TrackDTO[] })
     }
   };
 
-  const runDriveUpload = async (
-    key: string,
-    kind: DriveUploadKind,
-    id: number,
-    creds = loadCreds(),
-  ) => {
+  const runDriveUpload = async (key: string, kind: "clip" | "track" | "bundle", id: number) => {
     setDriveBusy(key);
     setError(null);
     setNotice(null);
     try {
-      const result = await uploadToDrive(creds, kind, id);
-      setNotice(`Saved to Google Drive — ${result.name}`);
-      window.open(result.webViewLink, "_blank", "noopener,noreferrer");
+      const result = kind === "clip" ? await uploadClip(id) : await uploadTrackPackage(id);
+      if (!result.ok && (result.failed ?? 0) > 0) {
+        setNotice(
+          `${result.uploaded ?? 0} uploaded, ${result.failed} failed — open Settings → Retry failed uploads.`,
+        );
+      } else if (kind === "clip") {
+        const item = result.items[0];
+        setNotice(
+          item?.status === "skipped"
+            ? "Already on Google Drive — skipped a duplicate upload."
+            : `Saved to Google Drive — ${item?.name ?? "clip"}`,
+        );
+        if (item?.webViewLink) window.open(item.webViewLink, "_blank", "noopener,noreferrer");
+      } else {
+        setNotice(
+          `Drive upload finished — ${result.uploaded ?? 0} uploaded, ${result.skipped ?? 0} already on Drive${
+            result.failed ? `, ${result.failed} failed` : ""
+          }.`,
+        );
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "The upload to Google Drive failed.");
       setDriveOpen(true); // surface the setup so it can be corrected
@@ -495,34 +602,26 @@ export default function Studio({ initialTracks }: { initialTracks: TrackDTO[] })
   };
 
   /**
-   * The direct-to-Drive path. One tap when credentials are already stored;
-   * otherwise it opens the (one-time) connect panel and finishes the upload as
-   * soon as that succeeds, so the effort is paid exactly once.
+   * The direct-to-Drive path. When the account is connected everything goes in
+   * one tap; otherwise we open the connect panel once and the user can upload
+   * right after authorizing.
    */
-  const saveToDrive = (key: string, kind: DriveUploadKind, id: number) => {
+  const saveToDrive = (key: string, kind: "clip" | "track" | "bundle", id: number) => {
     if (driveBusy) return;
-    const creds = loadCreds();
-    if (!hasCreds(creds)) {
-      setPendingDrive({ key, kind, id });
+    if (!driveReady) {
       setDriveOpen(true);
-      setNotice("Connect Google Drive once — every save after that is a single tap.");
+      setNotice("Connect Google Drive once — after that every upload is a single tap.");
       return;
     }
-    void runDriveUpload(key, kind, id, creds);
+    void runDriveUpload(key, kind, id);
   };
 
-  // The connect panel just closed: if we now have credentials and an upload was
-  // waiting, complete it without asking the user to press anything again.
+  // When the connect panel closes, pick up the fresh connection status.
   useEffect(() => {
     if (driveOpen) return;
-    const creds = loadCreds();
-    setDriveReady(hasCreds(creds));
-    if (!pendingDrive || !hasCreds(creds)) return;
-    const queued = pendingDrive;
-    setPendingDrive(null);
-    void runDriveUpload(queued.key, queued.kind, queued.id, creds);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [driveOpen]);
+    const timer = window.setTimeout(() => void refreshDriveStatus(), 0);
+    return () => window.clearTimeout(timer);
+  }, [driveOpen, refreshDriveStatus]);
 
   const renameClip = async (clip: ClipDTO) => {
     const next = window.prompt("Rename clip", clip.title);
@@ -553,14 +652,17 @@ export default function Studio({ initialTracks }: { initialTracks: TrackDTO[] })
 
   return (
     <div className="mx-auto w-full max-w-7xl px-4 pb-24 pt-8 sm:px-6">
+      <Suspense fallback={null}>
+        <ShareTrackParam onSelect={setSelectedTrackId} />
+      </Suspense>
       <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-50 sm:text-3xl">
-            YT<span className="text-emerald-400">Clip</span> Studio
+            YT<span className="text-emerald-400"> Clipper</span>
           </h1>
           <p className="mt-1 max-w-2xl text-sm text-slate-400">
-            Pull audio from a YouTube link, convert it to MP3, then cut the exact section you want on a
-            waveform — with fades, gain and loudness options.
+            Share a YouTube video to YT Clipper (or paste a link) — it downloads the audio, detects
+            speakers, generates clips and uploads everything to your Google Drive.
           </p>
         </div>
         <div className="flex items-center gap-2 text-[11px]">
@@ -615,7 +717,8 @@ export default function Studio({ initialTracks }: { initialTracks: TrackDTO[] })
         </div>
         {busyTrack && (
           <div className="mt-3">
-            <div className="flex items-center justify-between text-[11px] text-slate-400">
+            <PipelineSteps status={busyTrack.status} stageLabel={busyTrack.stage} />
+            <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
               <span className="truncate pr-3">
                 {busyTrack.title} — {busyTrack.stage}
               </span>
@@ -714,9 +817,9 @@ export default function Studio({ initialTracks }: { initialTracks: TrackDTO[] })
                           onClick={() => saveToDrive(`track:${track.id}`, "track", track.id)}
                           disabled={driveBusy !== null || shareBusy !== null}
                           className="text-emerald-400 underline-offset-2 transition hover:text-emerald-300 hover:underline disabled:opacity-50"
-                          title="Upload this MP3 straight to Google Drive"
+                          title="Upload source MP3 + clips + metadata to Google Drive"
                         >
-                          {driveBusy === `track:${track.id}` ? "uploading…" : "save"}
+                          {driveBusy === `track:${track.id}` ? "uploading…" : "save to drive"}
                         </button>
                         <button
                           type="button"
