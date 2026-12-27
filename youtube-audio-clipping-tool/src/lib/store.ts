@@ -47,3 +47,14 @@ export function fileSize(target: string): number {
     return 0;
   }
 }
+
+/** Base path (no extension) for a track's transcript files under .data/transcripts/. */
+export function transcriptBase(trackId: number): string {
+  const dir = path.join(DATA_DIR, "transcripts");
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    /* ignore */
+  }
+  return path.join(dir, String(trackId));
+}

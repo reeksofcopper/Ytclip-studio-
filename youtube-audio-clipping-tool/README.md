@@ -1,84 +1,149 @@
-# YTClip Studio
+# YT Clipper
 
-A YouTube/direct-audio workstation for precise MP3 clipping, waveform editing, and Google Drive export. The revamp branch adds **LocalVoice**, a local speaker-diarization workflow for separating interview hosts from local interviewees.
+Share a YouTube link straight into **YT Clipper** — on your phone (share sheet) or by pasting a
+link — and it downloads the audio, converts it to MP3, optionally transcribes and diarizes it,
+cuts clips automatically, and uploads everything to your Google Drive
+(`YT Clipper / <Channel> / <Video title> / {audio,clips,metadata,transcript}`).
+Licensed for content you have the rights to process.
 
-## Features
+> YT Clipper is developed internally at Diyo.ai. It is not endorsed by YouTube, Google,
+> or Hugging Face.
 
-- Import audio from YouTube or a direct audio URL.
-- Download the best available audio stream and prepare an MP3 source.
-- Waveform selection, precise time fields, preview looping, fades, gain, and loudness normalization.
-- Sample-index-based FFmpeg trimming to avoid input-side fast-seek offsets.
-- Clip library, rename/delete, MP3 downloads, ZIP bundle export.
-- Google Drive upload using the existing compatibility flow.
-- LocalVoice: diarize speakers, preview a sample from each voice, mark the host, and create clips from the remaining speakers.
+## Quickstart
 
-## Run the app
-
-Requirements: Node.js, PostgreSQL, FFmpeg/ffprobe and yt-dlp (the repository's `vendor/bin` binaries are used when present).
+Requirements: Node.js 20+, Python 3.10+ (only for yt-dlp / optional AI), FFmpeg.
+On Debian/Ubuntu, `npm run setup:binaries` vendors FFmpeg into `vendor/bin/`, or system
+binaries on `PATH` are used automatically. yt-dlp: `python3 -m pip install yt-dlp` (then either
+put it on `PATH`, copy it into `vendor/bin/`, or set `YTDLP_PATH`).
 
 ```bash
-cd youtube-audio-clipping-tool
 npm install
-cp .env.example .env.local
+npm run setup:binaries     # vendors ffmpeg/ffprobe from npm into vendor/bin/
+cp .env.example .env.local # then edit values
+npm run dev                # http://localhost:3000
 ```
 
-Set `DATABASE_URL` in `.env.local`, then initialize the schema using the Drizzle configuration:
+No database server is required: without `DATABASE_URL` the app uses an **embedded PGlite**
+database in `.data/pg/` (real Postgres, persisted to disk). Set `DATABASE_URL` to use an
+external Postgres instead. The schema is created automatically on boot
+(`src/instrumentation.ts`); for external Postgres you can also use `npx drizzle-kit push`.
 
-```bash
-npx drizzle-kit push
-npm run dev
-```
+Production: `npm run build && npm start`. **Do not deploy this app to serverless platforms**
+(Vercel/Netlify) for anything beyond a static preview — downloads, ffmpeg and diarization need a
+long-running Node server, a writable `.data/` directory, and local binaries.
 
-Open http://localhost:3000.
+## Android: share sheet (two options)
 
-## LocalVoice setup
+1. **Install the PWA** (fastest, works today): open the app over HTTPS on your phone →
+   Chrome menu → *Add to Home screen*. YT Clipper is then a share target — YouTube's Share
+   sheet lists **YT Clipper**, and shared links arrive at `/share` which enqueues the full
+   pipeline automatically.
+2. **Native wrapper** (`../android-wrapper/`): a small Capacitor app that registers
+   `ACTION_SEND` / `ACTION_VIEW` intent filters natively. Build it with Android Studio; see its
+   README. Use this if you want a standalone APK instead of a PWA.
 
-LocalVoice runs the open-source `pyannote/speaker-diarization-community-1` pipeline on the same machine/server as the app. It does not send audio to a hosted diarization API.
+Both hand the shared URL to the same `/share` endpoint; the server de-duplicates repeat jobs for
+the same video, so double taps never process twice.
 
-1. Install Python 3.10+.
-2. Accept the model conditions at https://huggingface.co/pyannote/speaker-diarization-community-1.
-3. Create a Hugging Face read token.
-4. Install the optional Python dependency:
+## Google Drive (one-time setup)
 
-```bash
-python -m pip install -r requirements-ai.txt
-```
+The app uses **server-side OAuth 2.0** with the least-privilege `drive.file` scope. Tokens are
+stored only on the server (in the app database); the browser never sees them.
 
-5. Put the token in the private `.env.local` file:
+1. In [Google Cloud Console](https://console.cloud.google.com/) create (or pick) a project and
+   **enable the Google Drive API**.
+2. Configure the OAuth consent screen (External, add yourself as a test user, scope
+   `…/auth/drive.file`). For an app used only by you, "Testing" mode is fine.
+3. Create credentials → **OAuth client ID** → *Web application*.
+   Add authorized redirect URI: `<your origin>/api/drive/callback`
+   (e.g. `https://192-168-1-50.sslip.io/api/drive/callback`, or `http://localhost:3000/api/drive/callback`).
+4. Put the values in `.env.local`:
+   ```dotenv
+   GOOGLE_CLIENT_ID=…apps.googleusercontent.com
+   GOOGLE_CLIENT_SECRET=…
+   ```
+5. Restart the app → open **Settings (Google Drive panel) → Connect Google Drive** and approve.
+   The connected account's email is shown; uploads now go to
+   `YT Clipper / <Channel> / <Video title> / …` or to a custom destination folder
+   (paste its Drive ID in Settings — handy for routing into an existing team folder).
+6. Uploads are de-duplicated (same name + same size → skipped; name collision → ` (n)` suffix),
+   never overwrite existing files, and every attempt is recorded in `drive_uploads`
+   (visible in Settings → Upload activity). Failed items can be retried with
+   **Retry failed (N)** or via `POST /api/drive/uploads/retry { "trackId": N }`.
+
+Local files are never deleted automatically — uploads reference them until you delete a track.
+
+## Optional AI stages
+
+Both stages are **optional** — the app downloads, converts, clips and uploads fine without them.
+
+**Speaker diarization (pyannote).** Accept the terms at
+<https://huggingface.co/pyannote/speaker-diarization-community-1>, create a read token and set:
 
 ```dotenv
-HF_TOKEN=your_hugging_face_token
+HF_TOKEN=hf_…
 PYTHON_BIN=python3
 ```
 
-Restart Next.js after changing environment variables. On Windows, the default Python executable is `python`; override it with `PYTHON_BIN` if needed. The first analysis downloads model files, so it needs internet access and sufficient disk space. GPU acceleration is used automatically when PyTorch detects CUDA; CPU inference is supported but can be slow.
+`python3 -m pip install -r requirements-ai.txt` (pulls pyannote.audio; downloads model files on
+first run — needs disk and internet; GPU if available). With it enabled, the automatic pipeline
+diarises the audio, stores stable label ids (`SPEAKER_00…`, *not* real identities) per video,
+creates clips per continuous same-speaker stretch (gap ≤ 1.5 s, min 20 s, max 60 clips — tunable
+via `AUTO_CLIP_*`), and writes `SPEAKER_XX` + timestamps into each clip and the metadata/
+diarization JSON uploaded to Drive. Failures degrade gracefully — the rest of the pipeline
+continues. Note: diarization runs on the **server**, not on your tablet.
 
-### Host-versus-local workflow
+**Transcription (faster-whisper, optional).** `python3 -m pip install faster-whisper`, then:
 
-1. Import a complete interview.
-2. Select **Detect speakers** in the LocalVoice panel.
-3. Listen to the sample from each detected speaker.
-4. Mark the host speaker. This is a per-video manual confirmation in the first version.
-5. Create clips from the remaining speaker turns and review the generated clips.
+```dotenv
+ENABLE_TRANSCRIPTION=1
+WHISPER_MODEL=small
+```
 
-Diarization detects *which voice spoke when*. It cannot infer a person's role from voice identity alone. The first version therefore asks you to identify the host; automatic role inference and persistent host voice profiles are future work. Overlapping speech can be imperfect, so review clips before publishing.
+Outputs `transcript.json` (timestamped segments) and `transcript.txt` next to `.data/transcripts/<id>.*`
+and uploads them to `transcript/` in Drive.
 
-## Google Drive
+## The processing pipeline
 
-The current Drive integration uses a compatibility flow where credentials are sent only with the request that performs an upload. Browser credentials now live in `sessionStorage` for the current tab rather than persistent `localStorage`. This is not yet a full server-side Google OAuth connection flow; do not use a shared/public computer, and disconnect/close the tab after use. Never commit OAuth credentials or tokens.
+1. Link received → 2. Downloading → 3. Extracting audio (MP3 44.1 kHz stereo) → 4. Transcribing →
+5. Detecting speakers → 6. Generating clips → 7. Uploading to Drive → 8. Completed.
+Manual downloads (paste-a-URL also auto-runs the pipeline) show the same stepper in the UI.
 
-## Private data and secrets
+Statuses `transcribing / diarizing / clipping / uploading / completed` extend the original
+`queued … converting → ready` lifecycle; nothing deletes audio or clips on failure.
 
-- Copy `.env.example` to `.env.local`; never commit real values.
-- `.gitignore` excludes environment files, local media, the `.data` directory, Python environments, and caches.
-- Keep private Nepali voice recordings outside the repository. The analyzer only processes audio already imported into the app's local media store.
+## HTTP API (selected)
 
-## Limits and known work
+- `POST /api/tracks { url, auto? }` — enqueue a job (returns existing job for the same video).
+- `GET /api/tracks`, `GET /api/tracks/:id` — library + progress polling.
+- `POST /api/clips { trackId, startMs, endMs, … }` — cut a clip (ffmpeg, sample-index accurate).
+- `POST /api/drive/upload { kind: "package" | "clip" | "bundle", id }` — upload now.
+- `GET /api/drive/uploads?trackId=` — upload attempt log; `POST /api/drive/uploads/retry`.
+- `GET /api/drive/status`, `POST /api/drive/settings`, `POST /api/drive/disconnect`.
+- `GET /share?url=…` — share-target sink (PWA / Android wrapper).
 
-- Source audio is currently converted to MP3 during import, then the selected clip is encoded again. A future improvement should retain the original bestaudio stream and encode only the final clip.
-- Speaker diarization is a local inference workload and may take several minutes for long recordings.
-- The host must be selected manually in this first implementation; automatic host inference and voice enrollment are not implemented yet.
-- Google Drive still needs a proper server-side OAuth flow and resumable uploads.
-- Run `npm run lint`, `npm run typecheck`, and `npm run build` before deploying.
+## Security notes
 
-Only download and reuse content and voice recordings for which you have the necessary rights and permissions.
+- Secrets live only in `.env.local` / server database. Nothing secret is shipped to the browser
+  (the Drive OAuth token never leaves the server; the Hugging Face token is used only server-side).
+- Private/LAN source URLs are refused by the importer (`YTC_ALLOW_PRIVATE_SOURCES=1` re-enables
+  them for self-hosted testing, non-production only).
+- Only download/process media you are allowed to use. Respect YouTube's Terms and copyright.
+- `sdp-npm` and vendored binaries are integrity-checked by npm/pip when installed via the scripts.
+
+## Testing
+
+See the repository report. Core paths tested with: `npm run lint`, `npm run typecheck`,
+`npm run build`, plus a local end-to-end run (download → convert → auto-clip → Drive failure
+handling) using a locally-hosted test MP3, and an Android intent review. Not tested end-to-end:
+a real YouTube fetch (network-restricted sandbox), a real Google Drive write (requires your
+OAuth credentials), and the APK build (requires Android SDK) — all three are one-time steps for you.
+
+## Troubleshooting
+
+- **"yt-dlp … ok:false"** in the header badge → install/copy yt-dlp or set `YTDLP_PATH`.
+- **"DATABASE_URL is required"** → fixed; the app now falls back to PGlite. If you see it, you're
+  on a very old build.
+- **Diarization is skipped** → `HF_TOKEN` unset or pyannote not installed (pipeline continues).
+- **Drive: "token invalid_grant"** → revoke access at myaccount.google.com/permissions and
+  reconnect from Settings.

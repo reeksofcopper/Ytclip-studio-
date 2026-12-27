@@ -16,7 +16,18 @@ import type { ParsedSource } from "./source";
 
 export type JobState = {
   trackId: number;
-  status: "queued" | "fetching" | "downloading" | "converting" | "ready" | "failed";
+  status:
+    | "queued"
+    | "fetching"
+    | "downloading"
+    | "converting"
+    | "ready"
+    | "transcribing"
+    | "diarizing"
+    | "clipping"
+    | "uploading"
+    | "completed"
+    | "failed";
   stage: string;
   progress: number;
   log: string[];
@@ -36,8 +47,45 @@ export function getJob(trackId: number): JobState | undefined {
   return registry.get(trackId);
 }
 
+const BUSY_STATUSES = [
+  "queued",
+  "fetching",
+  "downloading",
+  "converting",
+  "transcribing",
+  "diarizing",
+  "clipping",
+  "uploading",
+] as const;
+
 export function isRunning(status: string): boolean {
-  return ["queued", "fetching", "downloading", "converting"].includes(status);
+  return (BUSY_STATUSES as readonly string[]).includes(status);
+}
+
+/** Stage helpers shared with the automatic pipeline. */
+export function pipelineState(trackId: number): JobState | undefined {
+  return registry.get(trackId);
+}
+
+export function setPipelineStage(
+  trackId: number,
+  status: JobState["status"],
+  stage: string,
+  progress: number,
+  detail?: string,
+): void {
+  const state = registry.get(trackId);
+  if (state) {
+    state.status = status;
+    state.stage = stage;
+    state.progress = progress;
+  }
+  if (detail) logLine(trackId, detail);
+  void persist(trackId);
+}
+
+export function pipelineLog(trackId: number, line: string): void {
+  logLine(trackId, line);
 }
 
 const STALE_MS = 10 * 60 * 1000;
@@ -87,18 +135,22 @@ type Meta = {
   videoId?: string | null;
 };
 
-export function startTrackJob(trackId: number, source: ParsedSource): void {
+export function startTrackJob(
+  trackId: number,
+  source: ParsedSource,
+  options: { auto?: boolean } = {},
+): void {
   if (registry.has(trackId)) return;
   const state: JobState = {
     trackId,
     status: "fetching",
-    stage: "Reading source info",
+    stage: "Link received",
     progress: 3,
     log: [],
     startedAt: Date.now(),
   };
   registry.set(trackId, state);
-  void runJob(trackId, source).catch((err) => {
+  void runJob(trackId, source, { auto: options.auto === true }).catch((err) => {
     fail(trackId, err instanceof Error ? err.message : String(err));
   });
 }
@@ -144,7 +196,11 @@ function fail(trackId: number, message: string): void {
   void persist(trackId, { status: "failed", stage: "failed", progress: 100, error: message });
 }
 
-async function runJob(trackId: number, source: ParsedSource): Promise<void> {
+async function runJob(
+  trackId: number,
+  source: ParsedSource,
+  options: { auto?: boolean } = {},
+): Promise<void> {
   ensureDirs();
   const tmpDir = jobTmpDir(`t${trackId}-${Date.now().toString(36)}`);
   try {
@@ -216,6 +272,11 @@ async function runJob(trackId: number, source: ParsedSource): Promise<void> {
       channel: meta.channel ?? null,
     });
     logLine(trackId, `Done — ${(info.durationSec / 60).toFixed(2)} min MP3 ready.`);
+
+    if (options.auto) {
+      const { runAutoPipeline } = await import("./pipeline");
+      await runAutoPipeline(trackId);
+    }
   } catch (err) {
     removeQuietly(tmpDir);
     fail(

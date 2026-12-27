@@ -43,9 +43,14 @@ export function parseSource(raw: string): ParsedSource {
     return { kind: "unsupported", url: trimmed, reason: "Only http(s) links are supported." };
   }
 
+  // Self-hosted escape hatch for testing against sources on your own network.
+  // Never enable this on a publicly reachable deployment.
+  const allowPrivate =
+    process.env.YTC_ALLOW_PRIVATE_SOURCES === "1" && process.env.NODE_ENV !== "production";
   const host = parsed.hostname.toLowerCase();
   if (
-    host === "localhost" ||
+    !allowPrivate &&
+    (host === "localhost" ||
     host === "0.0.0.0" ||
     host.endsWith(".local") ||
     /^127\./.test(host) ||
@@ -53,7 +58,7 @@ export function parseSource(raw: string): ParsedSource {
     /^192\.168\./.test(host) ||
     /^169\.254\./.test(host) ||
     /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-    host === "metadata.google.internal"
+      host === "metadata.google.internal")
   ) {
     return { kind: "unsupported", url: trimmed, reason: "Private / local addresses are blocked." };
   }
